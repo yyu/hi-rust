@@ -641,6 +641,25 @@ ownership, borrow checker
   * `Box<dyn Draw>` is a trait object; it’s a stand-in for any type inside a `Box` that implements the `Draw` trait.
   * In general, it is good to be aware that using trait objects can cause a worse developer experience for API clients in the case of type inference.
 
+* *associated type* vs *type parameter*
+
+  **The difference in one line**: with an associated type, the type that implements the trait decides, once. With a type parameter, there can be many answers, and the caller picks one.
+
+  | | Associated type | Type parameter |
+  |---|---|---|
+  | Define | `trait Iterator { type Item; }` | `trait From<T> { }` |
+  | Implement | `impl Iterator for Counter { type Item = u32; }` | `impl From<u32> for Counter { }` |
+  | Require | `I: Iterator<Item = u32>` | `C: From<u32>` |
+  | Refer to it | `I::Item` | `T` |
+  | Times one type can implement it | Once | Once for each `T` |
+  | Can the compiler work it out? | Yes, from the implementing type | Only if something else settles `T` |
+  | Examples | `Iterator`, `Deref`, `FromStr` | `From<T>`, `AsRef<T>`, `PartialEq<T>` |
+
+  **How to choose**: ask "could one type sensibly have more than one answer?"
+  * **No**: associated type. A `Chars` iterator only ever yields `char`.
+  * **Yes**: type parameter. A `String` can be made from a `&str` or a `char`.
+
+  Some traits use both. In `Add<Rhs>`, you choose what to add (parameter), and that decides the result, `type Output` (associated).
 
 > Unsafe code indicates to the compiler that we’re checking the rules manually instead of relying on the compiler to check them for us
 
