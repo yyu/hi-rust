@@ -591,11 +591,11 @@ If the type doesn't have a known size, the `Box` carries the missing piece next 
       ┌──────────────────────┬──────────────────────┐
       │ data 0x7ffcc3d31090  │ vtable 0x563abad912e0│
       └──────────┬───────────┴──────────┬───────────┘
-                  ▼                      ▼
+                 ▼                      ▼
             a: 5 (4 bytes)       vtable for "i32 as Display"
                                 ┌────────────────────────────┐
-                              +0 │ drop   0 (nothing to do)   │
-                              +8 │ size   4                   │
+                             +0 │ drop   0 (nothing to do)   │
+                             +8 │ size   4                   │
                             +16 │ align  4                   │
                             +24 │ fmt    0x563abad8f500  ────┼──► i32's fmt code
                                 └────────────────────────────┘
@@ -653,8 +653,8 @@ If the type doesn't have a known size, the `Box` carries the missing piece next 
         │ vtable 0x2000  │ ────────► │ drop    0         │
         └────────────────┘           │ size    4         │
             16 bytes                 │ align   4         │
-                                      │ fmt     0x3000    │ ──► i32's fmt code
-                                      └───────────────────┘
+                                     │ fmt     0x3000    │ ──► i32's fmt code
+                                     └───────────────────┘
         ```
 
         **What the assignment does:**
