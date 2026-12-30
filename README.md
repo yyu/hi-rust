@@ -645,7 +645,7 @@ If the type doesn't have a known size, the `Box` carries the missing piece next 
         ┌────────────────┐           ┌─────────┐
         │ ░░░░░░░░░░░░░░ │     ┌───► │    5    │   same place, not copied
         └────────────────┘     │     └─────────┘
-                                │
+                               │
         b: Box<dyn Display>    │     READ-ONLY MEMORY
         ┌────────────────┐     │
         │ data   0x1000  │ ────┘     0x2000: vtable for i32 as Display
