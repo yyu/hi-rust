@@ -156,6 +156,34 @@ Terminology
   * example: `let a = Box::new([0; 1000000]);`
   * Box deallocation principle: If a variable owns a box, when Rust deallocates the variable’s frame, then Rust deallocates the box’s heap memory.
   * Moved heap data principle: if a variable x moves ownership of heap data to another variable y, then x cannot be used after the move.
+  * Claude
+    * A `Box<T>` is one pointer to a value stored on the heap. That's all it holds: no size, no reference count, no flags.
+
+      These values are from a real run of `let b = Box::new(5_i32);`:
+      ```
+            stack                          heap
+      ┌────────────────────┐         ┌──────────────┐
+      │ b: 0x5593ff23dd60  │ ──────► │ 5  (4 bytes) │
+      └────────────────────┘         └──────────────┘
+            8 bytes                  at 0x5593ff23dd60
+      ```
+
+      In memory it's the same as `&i32` or `*const i32`. The difference is in the rules: a `Box` owns the value and frees it when dropped.
+
+      **When it's two pointers wide**
+
+      If the type doesn't have a known size, the `Box` carries the missing piece next to the pointer, just like `&[T]` and `&dyn Trait`:
+      | Type | Bytes | Contents |
+      |---|---|---|
+      | `Box<i32>` | 8 | pointer |
+      | `Box<[u8; 1000]>` | 8 | pointer |
+      | `Box<[i32]>`, `Box<str>` | 16 | pointer, length |
+      | `Box<dyn Display>` | 16 | pointer, vtable |
+      | `Vec<i32>`, to compare | 24 | pointer, length, capacity |
+
+      **Two special cases**
+        * **`Option<Box<i32>>` is also 8 bytes**. A `Box` is never null, so Rust uses 0 to mean `None`. You get a nullable pointer with no extra space.
+        * **An empty type uses no heap**. For `struct Unit;`, `Box::new(Unit)` allocates nothing. The pointer held `0x1`, a placeholder that is never read.
 * *slice*
   * Slices let you reference a contiguous sequence of elements in a *collection*
   * A string slice is a reference to part of a String
@@ -475,6 +503,134 @@ ownership, borrow checker
     * you can mutate the value inside the `RefCell<T>` even when the `RefCell<T>` is immutable
     * `borrow` method returns the smart pointer type `Ref<T>`, and `borrow_mut` returns the smart pointer type `RefMut<T>`.
       * Both types implement `Deref`, so we can treat them like regular references.
+
+* *Type coercions*
+  * *Deref coercion*
+    * See Also: section *Deref coercion* under *smart pointers*
+    * Claude:
+      * When you pass a reference of the wrong type, the compiler checks whether that type knows how to turn itself into the right one, and if so, inserts the conversion for you.
+      * `String` implements `Deref` trait, which says "a reference to me can be used as a reference to this other type":
+      * Why it's cheap
+        * A String is a small record that points to text stored elsewhere:
+          ```
+          String   [ pointer | length | capacity ]  →  b l a h
+          &str     [ pointer | length ]             →  (the same text)
+          ```
+        * The conversion only reads the pointer and length. The text isn't copied. `Vec<T>` and `&[T]` work the same way.
+      * When it happens
+        * **Passing an argument**, as above.
+        * **Assigning with a type**: `let s: &str = &name;`
+        * **Calling a method**: `name.trim()` works even though `trim` belongs to `str`. This is also why `len` wasn't listed on the array page, though arrays use a separate built-in rule (**unsized coercion**) instead of `Deref`.
+  * *Unsized coercion*
+    * Claude:
+      * the compiler can turn `&[T; N]` into `&[T]`. "Unsized" because `[T; 3]` has a size known at compile time, while `[T]` can be any length.
+        ```
+        fn total(v: &[i32]) -> i32 { v.iter().sum() }
+        let a = [10, 20, 30];
+        total(&a);               // &[i32; 3] becomes &[i32]
+        ```
+      * An array's length is part of its type, so it isn't stored anywhere at run time. A slice reference needs the length, so the compiler adds it as a constant:
+        ```
+        &[i32; 3]   [ pointer ]               8 bytes, the type says 3
+        &[i32]      [ pointer | length = 3 ]  16 bytes, the type doesn't say
+        ```
+      * *unsized coercion* vs *Deref coercion*
+        | | `Vec<T>` to a slice | Array to a slice |
+        |---|---|---|
+        | Rule | Deref coercion | Unsized coercion |
+        | Runs a function | Yes, `deref()` | No, the compiler does it |
+        | Length comes from | The `Vec`, at run time | The type, at compile time |
+        | Can your own type do it | Yes, implement `Deref` | Not in general on stable Rust |
+  * coercion to a trait object
+    * Claude:
+      ```
+      let x: &dyn Display = &5;     // &i32 becomes &dyn Display
+      ```
+      Here the compiler adds a pointer to the type's methods instead of a length.
+      * A `&dyn Display` is two pointers side by side, 16 bytes in total. A plain `&i32` is one pointer, 8 bytes. The coercion adds the second pointer.
+
+        The following values are from a real program, with `let a = 5_i32;`:
+        ```
+        &dyn Display  (16 bytes)
+        ┌──────────────────────┬──────────────────────┐
+        │ data 0x7ffcc3d31090  │ vtable 0x563abad912e0│
+        └──────────┬───────────┴──────────┬───────────┘
+                   ▼                      ▼
+              a: 5 (4 bytes)       vtable for "i32 as Display"
+                                  ┌────────────────────────────┐
+                               +0 │ drop   0 (nothing to do)   │
+                               +8 │ size   4                   │
+                              +16 │ align  4                   │
+                              +24 │ fmt    0x563abad8f500  ────┼──► i32's fmt code
+                                  └────────────────────────────┘
+        ```
+        `a` itself hasn't changed. It's still 4 plain bytes with no extra information. The type information lives in the **vtable**, a small read-only table the compiler puts in the program.
+
+        There is one table per pair of type and trait, not one per value:
+
+        | Value | Vtable | drop | size | align | fmt |
+        |---|---|---|---|---|---|
+        | `a = 5` | `…12e0` | 0 | 4 | 4 | `…f500` |
+        | `b = 7` | `…12e0` (same) | 0 | 4 | 4 | `…f500` |
+        | `s = "hi"` (a `String`) | `…1300` | `…4690` | 24 | 8 | `…51e0` |
+
+        **What the first three entries are for**
+          * **drop** frees the value correctly when you have a `Box<dyn Display>`. It's 0 for `i32`, which needs no cleanup.
+          * **size** and **align** tell `Box` how much memory to give back, and are how `size_of_val` works on a dyn.
+          * The order of entries in the table isn't guaranteed and could change between compiler versions.
+
+        **Compared with C++**
+          * C++ stores the vtable pointer **inside every object**.
+          * Rust stores it **in the reference**. So an `i32` stays 4 bytes, and you can implement a trait for a type that already exists.
+
+      It works through `Box` too, so a `Box<i32>` can become a `Box<dyn Display>`. And it's what lets you return different errors as `Box<dyn Error>`: once a specific error is in a `Box`, this rule hides its type.
+
+      **Example: `Box<i32>` becomes a `Box<dyn Display>`**
+
+        * `let a = Box::new(5_i32);`
+
+          `a` is one pointer. The compiler knows it's a `Box<i32>`, so nothing else is needed.
+          ```
+          STACK                        HEAP
+
+          a: Box<i32>                  0x1000
+          ┌────────────────┐           ┌─────────┐
+          │ data   0x1000  │ ────────► │    5    │
+          └────────────────┘           └─────────┘
+              8 bytes                   4 bytes
+          ```
+          (The addresses are made up to keep them short.)
+
+        * `let b: Box<dyn Display> = a;`
+          ```
+          STACK                        HEAP
+
+          a: moved, can't be used      0x1000
+          ┌────────────────┐           ┌─────────┐
+          │ ░░░░░░░░░░░░░░ │     ┌───► │    5    │   same place, not copied
+          └────────────────┘     │     └─────────┘
+                                 │
+          b: Box<dyn Display>    │     READ-ONLY MEMORY
+          ┌────────────────┐     │
+          │ data   0x1000  │ ────┘     0x2000: vtable for i32 as Display
+          ├────────────────┤           ┌───────────────────┐
+          │ vtable 0x2000  │ ────────► │ drop    0         │
+          └────────────────┘           │ size    4         │
+              16 bytes                 │ align   4         │
+                                       │ fmt     0x3000    │ ──► i32's fmt code
+                                       └───────────────────┘
+          ```
+
+          **What the assignment does:**
+            * Copies the data pointer from `a` to `b`.
+            * Writes the vtable's address next to it. The compiler already knows this address, because it knows `a` holds an `i32`.
+            * Marks `a` as moved. This happens only in the compiler. The old bytes may still be there, but using `a` is error `E0382`.
+
+          **What it doesn't do:**
+            * allocate memory, copy the 5, or change anything on the heap.
+            * The vtable isn't created at this point either, since it's been part of the program since it was compiled.
+
+          `a` has to be given up because a `Box` frees its memory when dropped. If both stayed valid, the 5 would be freed twice.
 
 * `Pin`
   * `Pin` is a wrapper for pointer-like types such as &, &mut, Box, and Rc.
