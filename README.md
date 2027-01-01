@@ -741,3 +741,7 @@ let &n = r;             // takes it off: n is 1, an i32
 ```
 
 That's what the `&` in closures like `|&x| x > 5` does.
+
+### AI generated docs
+
+* [Rust Memory Layouts](https://yyu.github.io/hi-rust/RustMemoryLayouts.html)
