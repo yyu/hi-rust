@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rust Memory Layouts</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+  /* Layout: pick a value, see its bytes as stacked cells with arrows from stack to heap. One hue per role a cell plays, used everywhere. Size table last. */
+  :root {
+    --bg: #f6f6f3; --fg: #1d2127; --muted: #5d6671; --surface: #ffffff; --line: #d9dcd8; --line-strong: #99a1a8;
+    --ptr: #0b6c7a; --num: #955800; --vt: #5a3fb0; --data: #1f6b4f; --tag: #a02c63;
+    --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+    --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-code: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #14181c; --fg: #e6e8e5; --muted: #9aa3ad; --surface: #1b2127; --line: #2c353d; --line-strong: #5a6670;
+      --ptr: #62cbd8; --num: #f0b454; --vt: #b5a1f6; --data: #6fd0a2; --tag: #f29ac4;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #14181c; --fg: #e6e8e5; --muted: #9aa3ad; --surface: #1b2127; --line: #2c353d; --line-strong: #5a6670;
+    --ptr: #62cbd8; --num: #f0b454; --vt: #b5a1f6; --data: #6fd0a2; --tag: #f29ac4;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font-family: var(--font-body); font-size: 15px; line-height: 1.55;
+    padding-block: 32px 48px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  .wrap { max-width: 1000px; margin: 0 auto; display: flex; flex-direction: column; gap: 32px; }
+  p { margin: 0; }
+  code { font-family: var(--font-code); font-size: 0.9em; }
+  header { display: flex; flex-direction: column; gap: 6px; }
+  h1 { font-family: var(--font-display); font-weight: 600; font-size: clamp(26px, 5vw, 36px); line-height: 1.15; letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
+  h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; line-height: 1.25; margin: 0; }
+  .sub { color: var(--muted); max-width: 66ch; }
+
+  .groups { display: flex; flex-direction: column; gap: 10px; }
+  .group { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 6px 14px; align-items: baseline; }
+  @media (max-width: 640px) { .group { grid-template-columns: minmax(0, 1fr); } }
+  .glabel { font-size: 13px; font-weight: 600; color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { font: 400 12.5px/1.3 var(--font-code); color: var(--fg); background: transparent; border: 1px solid var(--line-strong); border-radius: 6px; padding: 7px 10px; cursor: pointer; }
+  .chip:hover { background: var(--surface); }
+  .chip[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .chip:focus-visible, a:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+
+  .stage { display: flex; flex-direction: column; gap: 16px; border-top: 1px solid var(--line); padding-top: 20px; }
+  pre { margin: 0; font-family: var(--font-code); font-size: 15px; line-height: 1.6; white-space: pre; overflow-x: auto; }
+  .scroll { overflow-x: auto; }
+  svg { display: block; width: 100%; min-width: 760px; height: auto; }
+  svg.narrow { max-width: 620px; min-width: 520px; }
+  svg text { font-family: var(--font-code); font-size: 13px; fill: var(--fg); }
+  svg .region { font-family: var(--font-body); font-size: 11.5px; fill: var(--muted); }
+  svg .name { font-weight: 600; }
+  svg .size { font-family: var(--font-body); font-size: 12px; fill: var(--muted); }
+  svg .val { font-weight: 600; }
+  svg .cell { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1.25; }
+  svg .ptr { stroke: var(--ptr); } svg .num { stroke: var(--num); } svg .vt { stroke: var(--vt); }
+  svg .data { stroke: var(--data); } svg .tag { stroke: var(--tag); } svg .pad { stroke-dasharray: 4 3; }
+  svg .wash { stroke: none; fill-opacity: 0.1; }
+  svg .wash.ptr { fill: var(--ptr); } svg .wash.num { fill: var(--num); } svg .wash.vt { fill: var(--vt); }
+  svg .wash.data { fill: var(--data); } svg .wash.tag { fill: var(--tag); } svg .wash.pad { fill: none; }
+  svg text.quiet { fill: var(--muted); font-weight: 400; }
+  svg .arrow { fill: none; stroke: var(--ptr); stroke-width: 1.75; }
+  svg .arrow.vt { stroke: var(--vt); }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12.5px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .legend i { width: 14px; height: 14px; border-radius: 3px; border: 2px solid; display: inline-block; }
+  .notes { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; max-width: 76ch; }
+  .lead { font-size: 16px; font-weight: 500; max-width: 72ch; }
+
+  .sec { display: flex; flex-direction: column; gap: 14px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 14px 7px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 7px 14px 7px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  td.n { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+  footer { color: var(--muted); font-size: 13px; max-width: 76ch; border-top: 1px solid var(--line); padding-top: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Rust Memory Layouts</h1>
+    <p class="sub">Pick a value to see the bytes it's made of. Each box is one piece of memory, and arrows show where pointers lead. Sizes are for 64-bit machines.</p>
+  </header>
+
+  <div class="groups" id="groups"></div>
+
+  <section class="stage" aria-live="polite">
+    <pre id="code"></pre>
+    <p class="lead" id="lead"></p>
+    <div class="scroll"><svg id="svg" role="img"></svg></div>
+    <div class="legend">
+      <span><i style="border-color:var(--ptr)"></i>pointer</span>
+      <span><i style="border-color:var(--num)"></i>length, capacity or count</span>
+      <span><i style="border-color:var(--vt)"></i>vtable</span>
+      <span><i style="border-color:var(--data)"></i>your data</span>
+      <span><i style="border-color:var(--tag)"></i>tag or flag</span>
+      <span><i style="border-color:var(--line-strong);border-style:dashed"></i>unused</span>
+    </div>
+    <ul class="notes" id="notes"></ul>
+  </section>
+
+  <section class="sec">
+    <h2>Sizes at a glance</h2>
+    <p>These count only the value itself, not anything it points to.</p>
+    <div class="scroll">
+      <table>
+        <tr><th>Bytes</th><th>Types</th><th>Made of</th></tr>
+        <tr><td class="n">0</td><td><code>()</code>, a closure that captures nothing</td><td>nothing</td></tr>
+        <tr><td class="n">1</td><td><code>u8</code>, <code>bool</code></td><td>the value</td></tr>
+        <tr><td class="n">4</td><td><code>i32</code>, <code>u32</code>, <code>char</code>, <code>f32</code></td><td>the value</td></tr>
+        <tr><td class="n">8</td><td><code>i64</code>, <code>f64</code>, <code>usize</code></td><td>the value</td></tr>
+        <tr><td class="n">8</td><td><code>&amp;T</code>, <code>Box&lt;T&gt;</code>, <code>Rc&lt;T&gt;</code>, <code>Arc&lt;T&gt;</code>, <code>fn()</code></td><td>pointer, when <code>T</code> has a known size</td></tr>
+        <tr><td class="n">16</td><td><code>&amp;[T]</code>, <code>&amp;str</code>, <code>Box&lt;[T]&gt;</code>, <code>Rc&lt;str&gt;</code></td><td>pointer and length</td></tr>
+        <tr><td class="n">16</td><td><code>&amp;dyn Trait</code>, <code>Box&lt;dyn Trait&gt;</code></td><td>pointer and vtable pointer</td></tr>
+        <tr><td class="n">24</td><td><code>Vec&lt;T&gt;</code>, <code>String</code></td><td>pointer, length and capacity</td></tr>
+        <tr><td class="n">48</td><td><code>HashMap&lt;K, V&gt;</code></td><td>pointer to its table, counts, and hashing keys</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    Sizes and contents were read from a running program built with Rust 1.100. Rust doesn't promise the order of fields, so the diagrams use an easy-to-read order. In that build, a <code>Vec</code> was really stored as capacity, pointer, length.
+  </footer>
+</div>
+
+<script>
+var P = 'ptr', N = 'num', V = 'vt', D = 'data', T = 'tag', X = 'pad';
+function b(id, c, region, name, size, rows) { return { id: id, c: c, region: region, name: name, size: size, rows: rows }; }
+function r(l, v, k, to, cell) { return { l: l, v: v, k: k, to: to, cell: cell }; }
+function cells(list, k) { return { cells: list, k: k || D }; }
+
+var E = [
+  { id: 'number', g: 'Plain values', chip: 'i32', code: 'let x: i32 = 5;',
+    lead: 'Just the value, 4 bytes, with nothing else around it.',
+    blocks: [b('x', 0, 'Stack', 'x', '4 bytes', [r('i32', '5', D)])],
+    notes: ['`u8` and `bool` take 1 byte, `char` takes 4, and `i64`, `f64` and `usize` take 8.', 'The type isn\u2019t stored anywhere. Only the compiler knows this is an `i32`.'] },
+  { id: 'array', g: 'Plain values', chip: '[i32; 3]', code: 'let a = [3, 1, 4];',
+    lead: 'The elements side by side. The length is in the type, so it isn\u2019t stored.',
+    blocks: [b('a', 0, 'Stack', 'a', '12 bytes', [cells(['3', '1', '4'])])],
+    notes: ['12 bytes is 3 elements of 4 bytes each.', '`[[i32; 4]; 3]` works the same way: 12 numbers in a row, with no pointers.'] },
+  { id: 'struct', g: 'Plain values', chip: 'struct', code: 'struct Foo { a: u8, b: u32 }\nlet foo = Foo { a: 1, b: 7 };',
+    lead: 'The fields side by side, plus padding so that each field is aligned.',
+    blocks: [b('foo', 0, 'Stack', 'foo', '8 bytes', [r('b: u32', '7', D), r('a: u8', '1', D), r('padding', '3 bytes', X)])],
+    notes: ['Rust may reorder fields. Here it put `b` first, although `a` is declared first.', 'Add `#[repr(C)]` to keep the declared order, for example when sharing the struct with C.'] },
+  { id: 'enum', g: 'Plain values', chip: 'Option<i32>', code: 'let some = Some(5);\nlet none: Option<i32> = None;',
+    lead: 'A tag says which variant it is, followed by room for the largest variant.',
+    blocks: [b('some', 0, 'Stack', 'some', '8 bytes', [r('tag', '1 (Some)', T), r('i32', '5', D)]), b('none', 1, 'Stack', 'none', '8 bytes', [r('tag', '0 (None)', T), r('unused', '', X)])],
+    notes: ['Both variants take the same space, because the variable has to fit either one.', 'Every enum works this way, unless Rust can find a spare value to use as the tag. See `Option<&T>`.'] },
+
+  { id: 'ref', g: 'References', chip: '&i32', code: 'let x = 5;\nlet r = &x;',
+    lead: 'One pointer, 8 bytes.',
+    blocks: [b('rr', 0, 'Stack', 'r', '8 bytes', [r('ptr', '', P, 'x')]), b('x', 1, 'Stack', 'x', '4 bytes', [r('i32', '5', D)])],
+    notes: ['`&mut i32` looks exactly the same. The difference exists only in the compiler.', 'A reference can point to the stack, the heap or read-only memory.'] },
+  { id: 'optref', g: 'References', chip: 'Option<&i32>', code: 'let x = 5;\nlet some = Some(&x);\nlet none: Option<&i32> = None;',
+    lead: 'Still 8 bytes. A reference is never 0, so Rust uses 0 to mean None.',
+    blocks: [b('some', 0, 'Stack', 'some', '8 bytes', [r('ptr', '', P, 'x')]), b('none', 0, 'Stack', 'none', '8 bytes', [r('ptr', '0', P)]), b('x', 1, 'Stack', 'x', '4 bytes', [r('i32', '5', D)])],
+    notes: ['No tag is needed. This is called the niche optimization.', 'It works for `Option<Box<T>>` and `Option<Rc<T>>` too.'] },
+  { id: 'slice', g: 'References', chip: '&[i32]', code: 'let v = vec![3, 1, 4];\nlet s = &v[1..3];',
+    lead: 'A pointer and a length, 16 bytes. It can point into the middle of someone else\u2019s data.',
+    blocks: [b('v', 0, 'Stack', 'v', '24 bytes', [r('ptr', '', P, 'h'), r('len', '3', N), r('cap', '3', N)]), b('s', 0, 'Stack', 's', '16 bytes', [r('ptr', '', P, 'h', 1), r('len', '2', N)]), b('h', 1, 'Heap', 'elements of v', '12 bytes', [cells(['3', '1', '4'])])],
+    notes: ['`s` sees `1` and `4`. Nothing was copied.', 'While `s` is in use, `v` can\u2019t be changed, because growing it might move the elements.'] },
+  { id: 'str', g: 'References', chip: '&str', code: 'let s = "hi";',
+    lead: 'The same shape as a slice: a pointer and a length in bytes.',
+    blocks: [b('s', 0, 'Stack', 's', '16 bytes', [r('ptr', '', P, 't'), r('len', '2', N)]), b('t', 1, 'Read-only, part of the program', 'text', '2 bytes', [cells(['h', 'i'])])],
+    notes: ['The text of a literal is stored in the program itself, so it lives for the whole run (`\'static`).', 'A `&str` can also point into a `String` on the heap.', 'There is no zero byte at the end, unlike in C.'] },
+  { id: 'refstring', g: 'References', chip: '&String', code: 'let s = String::from("hi");\nlet r = &s;',
+    lead: 'One pointer, 8 bytes. The length is in the String, not in the reference.',
+    blocks: [b('rr', 0, 'Stack', 'r', '8 bytes', [r('ptr', '', P, 's')]), b('s', 1, 'Stack', 's', '24 bytes', [r('ptr', '', P, 't'), r('len', '2', N), r('cap', '2', N)]), b('t', 2, 'Heap', 'text', '2 bytes', [cells(['h', 'i'])])],
+    notes: ['Reaching the text takes two steps. A `&str` gets there in one.', 'Passing `&s` where a `&str` is wanted copies `ptr` and `len` out of `s`. That is deref coercion.'] },
+
+  { id: 'box', g: 'Owners', chip: 'Box<i32>', code: 'let b = Box::new(5);',
+    lead: 'One pointer, like a reference, but it owns the value and frees it when dropped.',
+    blocks: [b('bx', 0, 'Stack', 'b', '8 bytes', [r('ptr', '', P, 'h')]), b('h', 1, 'Heap', 'value', '4 bytes', [r('i32', '5', D)])],
+    notes: ['Moving `b` copies only the pointer. The 5 stays where it is.'] },
+  { id: 'boxdyn', g: 'Owners', chip: 'Box<dyn Display>', code: 'let b: Box<dyn Display> = Box::new(5);',
+    lead: 'Two pointers: one to the value, and one to a table of what can be done with it.',
+    blocks: [b('bx', 0, 'Stack', 'b', '16 bytes', [r('ptr', '', P, 'h'), r('vtable', '', V, 't')]), b('h', 1, 'Heap', 'value', '4 bytes', [r('i32', '5', D)]), b('t', 1, 'Read-only, part of the program', 'i32 as Display', '', [r('drop', '0', V), r('size', '4', V), r('align', '4', V), r('fmt', 'code address', V)])],
+    notes: ['The value doesn\u2019t know it\u2019s an `i32`. Only the vtable does.', '`&dyn Display` has the same two parts, without owning the value.', 'There is one vtable per pair of type and trait, shared by all values.'] },
+  { id: 'vec', g: 'Owners', chip: 'Vec<i32>', code: 'let mut v = Vec::with_capacity(4);\nv.extend([3, 1, 4]);',
+    lead: 'A pointer, a length and a capacity: 24 bytes, however many elements there are.',
+    blocks: [b('v', 0, 'Stack', 'v', '24 bytes', [r('ptr', '', P, 'h'), r('len', '3', N), r('cap', '4', N)]), b('h', 1, 'Heap', 'elements', '16 bytes', [{ cells: ['3', '1', '4', ''], k: D, empty: 1 }])],
+    notes: ['`len` is how many are in use, and `cap` is how many fit before it must grow.', 'Growing gets a bigger piece of heap and moves the elements there.', 'An empty `Vec` uses no heap at all.'] },
+  { id: 'string', g: 'Owners', chip: 'String', code: 'let mut s = String::with_capacity(5);\ns.push_str("hi!");',
+    lead: 'The same as a Vec of bytes, guaranteed to be valid UTF-8.',
+    blocks: [b('s', 0, 'Stack', 's', '24 bytes', [r('ptr', '', P, 'h'), r('len', '3', N), r('cap', '5', N)]), b('h', 1, 'Heap', 'text', '5 bytes', [{ cells: ['h', 'i', '!', '', ''], k: D, empty: 2 }])],
+    notes: ['`len` counts bytes, not characters. `\u00e9` takes 2 bytes, and most emoji take 4 or more.'] },
+  { id: 'vecvec', g: 'Owners', chip: 'Vec<Vec<char>>', code: 'let grid = vec![vec![\'@\', \'.\'], vec![\'.\', \'@\']];',
+    lead: 'A Vec whose elements are Vecs. The rows\u2019 records sit together, but each row\u2019s cells are separate.',
+    blocks: [b('g', 0, 'Stack', 'grid', '24 bytes', [r('ptr', '', P, 'rows'), r('len', '2', N), r('cap', '2', N)]), b('rows', 1, 'Heap', 'rows', '48 bytes', [r('row 0 ptr', '', P, 'c0'), r('len', '2', N), r('cap', '2', N), r('row 1 ptr', '', P, 'c1'), r('len', '2', N), r('cap', '2', N)]), b('c0', 2, 'Heap', 'row 0 cells', '8 bytes', [cells(['@', '.'])]), b('c1', 2, 'Heap', 'row 1 cells', '8 bytes', [cells(['.', '@'])])],
+    notes: ['`&grid` becomes `&[Vec<char>]` cheaply, because the rows\u2019 records are already side by side.', 'It can\u2019t become `&[&[char]]`. That needs 16-byte entries, and these are 24.'] },
+  { id: 'rc', g: 'Owners', chip: 'Rc<i32>', code: 'let a = Rc::new(7);\nlet b = Rc::clone(&a);',
+    lead: 'One pointer each, to a shared block that holds the counts and the value.',
+    blocks: [b('a', 0, 'Stack', 'a', '8 bytes', [r('ptr', '', P, 'h')]), b('bb', 0, 'Stack', 'b', '8 bytes', [r('ptr', '', P, 'h')]), b('h', 1, 'Heap', 'shared block', '24 bytes', [r('strong', '2', N), r('weak', '1', N), r('i32', '7', D), r('padding', '4 bytes', X)])],
+    notes: ['`Rc::clone` copies the pointer and adds 1 to `strong`. The value is dropped when `strong` reaches 0.', '`weak` starts at 1, because all the strong owners together count as one. `Rc::weak_count` hides this and returns 0.', '`Arc` looks the same, but updates its counts safely across threads.'] },
+  { id: 'refcell', g: 'Owners', chip: 'RefCell<i32>', code: 'let c = RefCell::new(7);',
+    lead: 'The value, next to a flag that tracks borrows while the program runs.',
+    blocks: [b('c', 0, 'Stack', 'c', '16 bytes', [r('borrow flag', '0', T), r('i32', '7', D), r('padding', '4 bytes', X)])],
+    notes: ['The flag was 0 when free, 1 with one `borrow()`, and -1 during a `borrow_mut()`.', 'There is no pointer and no heap. `RefCell` only moves the borrow check to run time.'] },
+
+  { id: 'fnptr', g: 'Functions', chip: 'fn(i32) -> i32', code: 'fn add1(x: i32) -> i32 { x + 1 }\nlet f: fn(i32) -> i32 = add1;',
+    lead: 'The address of the function\u2019s code, 8 bytes.',
+    blocks: [b('f', 0, 'Stack', 'f', '8 bytes', [r('ptr', '', P, 'code')]), b('code', 1, 'Read-only, part of the program', 'add1', '', [r('machine code', '', D)])],
+    notes: ['It carries no data, so only functions and closures that capture nothing can become one.'] },
+  { id: 'closure', g: 'Functions', chip: 'closure', code: 'let n = 10;\nlet add = move |x: i32| x + n;',
+    lead: 'A small struct that holds whatever the closure captured. Here that\u2019s one i32.',
+    blocks: [b('add', 0, 'Stack', 'add', '4 bytes', [r('n: i32', '10', D)])],
+    notes: ['Without `move`, it holds a reference to `n` instead, 8 bytes.', 'A closure that captures nothing takes 0 bytes.', 'The code isn\u2019t stored in it. The compiler knows which code to run from the type.'] }
+];
+
+var NS = 'http://www.w3.org/2000/svg';
+var COLX = [8, 320, 632], W = 220, RH = 34, HEAD = 42, GAP = 24;
+function s(tag, at, text) {
+  var e = document.createElementNS(NS, tag);
+  for (var k in at) e.setAttribute(k, at[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+function rich(el, text) {
+  el.textContent = '';
+  text.split('`').forEach(function (part, i) {
+    if (i % 2) { var c = document.createElement('code'); c.textContent = part; el.appendChild(c); }
+    else el.appendChild(document.createTextNode(part));
+  });
+}
+
+function draw(e) {
+  var svg = document.getElementById('svg');
+  svg.textContent = '';
+  var defs = s('defs', {});
+  ['ptr', 'vt'].forEach(function (k) {
+    var m = s('marker', { id: 'head-' + k, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6.5, markerHeight: 6.5, orient: 'auto' });
+    m.appendChild(s('path', { d: 'M0 0L10 5L0 10z', style: 'fill:var(--' + k + ')' }));
+    defs.appendChild(m);
+  });
+  svg.appendChild(defs);
+  svg.setAttribute('aria-label', 'Memory layout of ' + e.chip + '. ' + e.lead);
+
+  var ys = [4, 4, 4], pos = {}, cols = 1;
+  e.blocks.forEach(function (bl) {
+    var x = COLX[bl.c], y = ys[bl.c];
+    cols = Math.max(cols, bl.c + 1);
+    var g = s('g', {});
+    g.appendChild(s('text', { x: x, y: y + 13, 'class': 'region' }, bl.region));
+    g.appendChild(s('text', { x: x, y: y + 33, 'class': 'name' }, bl.name));
+    g.appendChild(s('text', { x: x + W, y: y + 33, 'class': 'size', 'text-anchor': 'end' }, bl.size));
+    bl.rows.forEach(function (row, i) {
+      var ry = y + HEAD + i * RH;
+      if (row.cells) {
+        var cw = W / row.cells.length;
+        row.cells.forEach(function (v, j) {
+          var k = row.empty && j >= row.cells.length - row.empty ? 'pad' : row.k;
+          g.appendChild(s('rect', { x: x + j * cw, y: ry, width: cw, height: RH, 'class': 'wash ' + k }));
+          g.appendChild(s('rect', { x: x + j * cw, y: ry, width: cw, height: RH, 'class': 'cell ' + k, 'fill-opacity': 0 }));
+          g.appendChild(s('text', { x: x + (j + 0.5) * cw, y: ry + 22, 'class': 'val', 'text-anchor': 'middle' }, v));
+        });
+      } else {
+        g.appendChild(s('rect', { x: x, y: ry, width: W, height: RH, 'class': 'wash ' + row.k }));
+        g.appendChild(s('rect', { x: x, y: ry, width: W, height: RH, 'class': 'cell ' + row.k, 'fill-opacity': 0 }));
+        g.appendChild(s('text', { x: x + 12, y: ry + 22, 'class': 'quiet' }, row.l));
+        if (row.v) g.appendChild(s('text', { x: x + W - 12, y: ry + 22, 'class': row.k === 'pad' ? 'quiet' : 'val', 'text-anchor': 'end' }, row.v));
+        if (row.to) g.appendChild(s('circle', { cx: x + W - 16, cy: ry + RH / 2, r: 4, style: 'fill:var(--' + (row.k === 'vt' ? 'vt' : 'ptr') + ')' }));
+      }
+    });
+    svg.appendChild(g);
+    pos[bl.id] = { x: x, y: y + HEAD, h: bl.rows.length * RH, n: bl.rows[0].cells ? bl.rows[0].cells.length : 1 };
+    ys[bl.c] = y + HEAD + bl.rows.length * RH + GAP;
+  });
+
+  var lanes = [0, 0, 0], low = 0;
+  e.blocks.forEach(function (bl) {
+    bl.rows.forEach(function (row, i) {
+      if (!row.to) return;
+      var t = pos[row.to], x1 = COLX[bl.c] + W - 16, y1 = pos[bl.id].y + i * RH + RH / 2;
+      var lane = COLX[bl.c] + W + 28 + 16 * lanes[bl.c]++;
+      var d;
+      if (row.cell) {
+        var cx = t.x + (row.cell + 0.5) * W / t.n, by = t.y + t.h;
+        d = 'M' + x1 + ' ' + y1 + 'H' + cx + 'V' + (by + 3);
+        low = Math.max(low, y1 + 8);
+      } else {
+        var y2 = t.y + RH / 2;
+        d = Math.abs(y2 - y1) < 6 ? 'M' + x1 + ' ' + y1 + 'H' + (t.x - 3) : 'M' + x1 + ' ' + y1 + 'H' + lane + 'V' + y2 + 'H' + (t.x - 3);
+      }
+      var k = row.k === 'vt' ? 'vt' : 'ptr';
+      svg.appendChild(s('path', { d: d, 'class': 'arrow ' + k, 'marker-end': 'url(#head-' + k + ')' }));
+    });
+  });
+  var w = cols === 3 ? 860 : 548, h = Math.max(ys[0], ys[1], ys[2], low) - GAP + 8;
+  svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+  svg.setAttribute('class', cols === 3 ? '' : 'narrow');
+}
+
+var chips = [];
+var groups = {};
+E.forEach(function (e) {
+  if (!groups[e.g]) {
+    var row = document.createElement('div'); row.className = 'group';
+    var l = document.createElement('div'); l.className = 'glabel'; l.textContent = e.g;
+    var c = document.createElement('div'); c.className = 'chips';
+    row.appendChild(l); row.appendChild(c);
+    document.getElementById('groups').appendChild(row);
+    groups[e.g] = c;
+  }
+  var btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'chip'; btn.id = 'chip-' + e.id; btn.textContent = e.chip;
+  btn.addEventListener('click', function () { if (location.hash === '#' + e.id) show(e); else location.hash = e.id; });
+  groups[e.g].appendChild(btn);
+  chips.push(btn);
+});
+
+function show(e) {
+  E.forEach(function (x, i) { chips[i].setAttribute('aria-pressed', x === e ? 'true' : 'false'); });
+  document.getElementById('code').textContent = e.code;
+  document.getElementById('lead').textContent = e.lead;
+  var ul = document.getElementById('notes');
+  ul.textContent = '';
+  e.notes.forEach(function (n) { var li = document.createElement('li'); rich(li, n); ul.appendChild(li); });
+  draw(e);
+}
+function fromHash() {
+  var h = location.hash.slice(1);
+  return E.filter(function (e) { return e.id === h; })[0] || E.filter(function (e) { return e.id === 'vec'; })[0];
+}
+window.addEventListener('hashchange', function () { show(fromHash()); });
+show(fromHash());
+</script>
+</body>
+</html>
