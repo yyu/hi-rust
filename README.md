@@ -519,6 +519,21 @@ If the type doesn't have a known size, the `Box` carries the missing piece next 
   * **`Option<Box<i32>>` is also 8 bytes**. A `Box` is never null, so Rust uses 0 to mean `None`. You get a nullable pointer with no extra space.
   * **An empty type uses no heap**. For `struct Unit;`, `Box::new(Unit)` allocates nothing. The pointer held `0x1`, a placeholder that is never read.
 
+### Pointer sizes
+
+A pointer is 8 bytes if the compiler knows the size of what it points to, and 16 if it doesn’t. The extra 8 bytes hold the missing information. Sizes are for 64-bit machines.
+
+| Points to | Example | Bytes | Contents |
+| --- | --- | --- | --- |
+| A type with a known size | `&i32`, `&[i32; 3]`, `&String` | 8 | ptr |
+| `[T]` | `&[i32]` | 16 | ptr, number of elements |
+| `str` | `&str` | 16 | ptr, number of bytes |
+| `dyn Trait` | `&dyn Display` | 16 | ptr, vtable |
+
+- The kind of pointer makes no difference. `&`, `&mut`, `*const`, `*mut`, `Box`, `Rc` and `Arc` all follow this rule.
+- `Option<&T>` and `Option<Box<T>>` are the same size as the pointer inside.
+- `String` and `Vec<T>` are not pointers. They are 24-byte structs: ptr, length and capacity.
+
 ### *associated type* vs *type parameter*
 
   **The difference in one line**: with an associated type, the type that implements the trait decides, once. With a type parameter, there can be many answers, and the caller picks one.
@@ -539,6 +554,24 @@ If the type doesn't have a known size, the `Box` carries the missing piece next 
 
   Some traits use both. In `Add<Rhs>`, you choose what to add (parameter), and that decides the result, `type Output` (associated).
 
+### `Deref` vs `AsRef<X>`
+
+Both take `&self` and hand back a reference to something inside, without copying:
+
+```rust
+fn deref(&self)  -> &Self::Target
+fn as_ref(&self) -> &X
+```
+
+The difference is who calls them, and how many a type can have:
+
+| | `Deref` | `AsRef<X>` |
+|---|---|---|
+| Called by | the compiler, automatically | you |
+| Per type | one target | as many as you like |
+| Meaning | "I'm a pointer to this" | "I can be viewed as this" |
+| `String` gives | `str` | `str`, `[u8]`, `Path`, `OsStr` |
+| Mostly seen | in the background | in bounds: `P: AsRef<Path>` |
 
 ### Type coercions
 
