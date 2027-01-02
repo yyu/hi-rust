@@ -123,6 +123,7 @@
         <tr><td class="n">8</td><td><code>&amp;T</code>, <code>Box&lt;T&gt;</code>, <code>Rc&lt;T&gt;</code>, <code>Arc&lt;T&gt;</code>, <code>fn()</code></td><td>pointer, when <code>T</code> has a known size</td></tr>
         <tr><td class="n">16</td><td><code>&amp;[T]</code>, <code>&amp;str</code>, <code>Box&lt;[T]&gt;</code>, <code>Rc&lt;str&gt;</code></td><td>pointer and length</td></tr>
         <tr><td class="n">16</td><td><code>&amp;dyn Trait</code>, <code>Box&lt;dyn Trait&gt;</code></td><td>pointer and vtable pointer</td></tr>
+        <tr><td class="n">16</td><td><code>Ref&lt;T&gt;</code>, <code>RefMut&lt;T&gt;</code></td><td>pointer to the value and pointer to the borrow flag</td></tr>
         <tr><td class="n">24</td><td><code>Vec&lt;T&gt;</code>, <code>String</code></td><td>pointer, length and capacity</td></tr>
         <tr><td class="n">48</td><td><code>HashMap&lt;K, V&gt;</code></td><td>pointer to its table, counts, and hashing keys</td></tr>
       </table>
@@ -137,7 +138,7 @@
 <script>
 var P = 'ptr', N = 'num', V = 'vt', D = 'data', T = 'tag', X = 'pad';
 function b(id, c, region, name, size, rows) { return { id: id, c: c, region: region, name: name, size: size, rows: rows }; }
-function r(l, v, k, to, cell) { return { l: l, v: v, k: k, to: to, cell: cell }; }
+function r(l, v, k, to, cell, row) { return { l: l, v: v, k: k, to: to, cell: cell, row: row || 0 }; }
 function cells(list, k) { return { cells: list, k: k || D }; }
 
 var E = [
@@ -206,7 +207,16 @@ var E = [
   { id: 'refcell', g: 'Owners', chip: 'RefCell<i32>', code: 'let c = RefCell::new(7);',
     lead: 'The value, next to a flag that tracks borrows while the program runs.',
     blocks: [b('c', 0, 'Stack', 'c', '16 bytes', [r('borrow flag', '0', T), r('i32', '7', D), r('padding', '4 bytes', X)])],
-    notes: ['The flag was 0 when free, 1 with one `borrow()`, and -1 during a `borrow_mut()`.', 'There is no pointer and no heap. `RefCell` only moves the borrow check to run time.'] },
+    notes: ['The flag is 0 when free, counts up with each `borrow()`, and is -1 during a `borrow_mut()`. See `Ref<i32>` and `RefMut<i32>`.', 'There is no pointer and no heap. `RefCell` only moves the borrow check to run time.'] },
+
+  { id: 'refguard', g: 'Borrow guards', chip: 'Ref<i32>', code: 'let c = RefCell::new(7);\nlet a = c.borrow();',
+    lead: 'What borrow() returns: one pointer to the value, and one to the borrow flag.',
+    blocks: [b('a', 0, 'Stack', 'a', '16 bytes', [r('flag', '', P, 'c', 0, 0), r('value', '', P, 'c', 0, 1)]), b('c', 1, 'Stack', 'c', '16 bytes', [r('borrow flag', '1', T), r('i32', '7', D), r('padding', '4 bytes', X)])],
+    notes: ['Creating `a` added 1 to the flag, and dropping it takes 1 away. A second `borrow()` would make it 2.', 'It implements `Deref`, so you can use it like a `&i32`.', 'While the flag is above 0, `borrow_mut()` panics.', 'If the value has no known size, as in `Ref<[i32]>`, the pointer to it is a fat one and the guard takes 24 bytes.'] },
+  { id: 'refmutguard', g: 'Borrow guards', chip: 'RefMut<i32>', code: 'let c = RefCell::new(7);\nlet mut w = c.borrow_mut();',
+    lead: 'What borrow_mut() returns. The same two pointers, but the flag says -1.',
+    blocks: [b('w', 0, 'Stack', 'w', '16 bytes', [r('flag', '', P, 'c', 0, 0), r('value', '', P, 'c', 0, 1)]), b('c', 1, 'Stack', 'c', '16 bytes', [r('borrow flag', '-1', T), r('i32', '7', D), r('padding', '4 bytes', X)])],
+    notes: ['Dropping `w` sets the flag back to 0.', 'It implements `DerefMut` too, so `*w = 8` changes the value.', 'While the flag is -1, both `borrow()` and `borrow_mut()` panic.'] },
 
   { id: 'fnptr', g: 'Functions', chip: 'fn(i32) -> i32', code: 'fn add1(x: i32) -> i32 { x + 1 }\nlet f: fn(i32) -> i32 = add1;',
     lead: 'The address of the function\u2019s code, 8 bytes.',
@@ -289,7 +299,7 @@ function draw(e) {
         d = 'M' + x1 + ' ' + y1 + 'H' + cx + 'V' + (by + 3);
         low = Math.max(low, y1 + 8);
       } else {
-        var y2 = t.y + RH / 2;
+        var y2 = t.y + row.row * RH + RH / 2;
         d = Math.abs(y2 - y1) < 6 ? 'M' + x1 + ' ' + y1 + 'H' + (t.x - 3) : 'M' + x1 + ' ' + y1 + 'H' + lane + 'V' + y2 + 'H' + (t.x - 3);
       }
       var k = row.k === 'vt' ? 'vt' : 'ptr';
